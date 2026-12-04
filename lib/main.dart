@@ -1,15 +1,23 @@
 import 'package:flutter/material.dart';
 
+import 'app_store.dart';
+
 const primary = Color(0xFF2563EB);
 const accent = Color(0xFFFACC15);
 const ink = Color(0xFF111827);
 const muted = Color(0xFF64748B);
 const canvas = Color(0xFFF3F4F6);
 
-void main() => runApp(const JobFinderApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final store = await JobFinderStore.load();
+  runApp(JobFinderApp(store: store));
+}
 
 class JobFinderApp extends StatelessWidget {
-  const JobFinderApp({super.key});
+  const JobFinderApp({super.key, required this.store});
+
+  final JobFinderStore store;
 
   @override
   Widget build(BuildContext context) {
@@ -22,7 +30,23 @@ class JobFinderApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: primary, primary: primary),
       ),
       home: const SplashScreen(),
+      builder: (context, child) =>
+          AppStoreScope(store: store, child: child ?? const SizedBox.shrink()),
     );
+  }
+}
+
+class AppStoreScope extends InheritedNotifier<JobFinderStore> {
+  const AppStoreScope({
+    super.key,
+    required JobFinderStore store,
+    required super.child,
+  }) : super(notifier: store);
+
+  static JobFinderStore of(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<AppStoreScope>();
+    assert(scope != null, 'AppStoreScope is missing from the widget tree.');
+    return scope!.notifier!;
   }
 }
 
@@ -30,6 +54,8 @@ class Job {
   final String company, title, location, salary, type, setup, image;
   final double distance;
   final bool hiring;
+
+  String get id => '$company::$title';
 
   const Job({
     required this.company,
@@ -344,20 +370,66 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final email = TextEditingController(text: 'maria@email.com');
-  final password = TextEditingController(text: 'password');
-  final name = TextEditingController(text: 'Maria Santos');
+  final email = TextEditingController();
+  final password = TextEditingController();
+  final name = TextEditingController();
+  final phone = TextEditingController();
   String? error;
 
-  void submit() {
-    if (!email.text.contains('@') || password.text.isEmpty) {
+  Future<void> submit() async {
+    if (widget.isRegistration && name.text.trim().isEmpty) {
+      setState(() => error = 'Enter your full name.');
+      return;
+    }
+    if (!RegExp(r'^[^@]+@[^@]+\.[^@]+$').hasMatch(email.text.trim()) ||
+        password.text.trim().isEmpty) {
       setState(() => error = 'Enter a valid email and password.');
       return;
     }
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const MainShell()),
-    );
+    try {
+      if (widget.isRegistration) {
+        final store = AppStoreScope.of(context);
+        await store.startAccount(
+          name: name.text,
+          emailAddress: email.text,
+          accountRole: widget.applicant ? 'Applicant' : 'Employer',
+        );
+        if (phone.text.trim().isNotEmpty) {
+          await store.updateAccount(
+            name: name.text,
+            emailAddress: email.text,
+            phoneNumber: phone.text,
+          );
+        }
+        if (!mounted) return;
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => widget.applicant
+                ? const SetupPromptScreen()
+                : const MainShell(),
+          ),
+        );
+      } else {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const MainShell()),
+        );
+      }
+    } catch (exception) {
+      if (mounted) {
+        setState(() => error = 'Could not save your account: $exception');
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    email.dispose();
+    password.dispose();
+    name.dispose();
+    phone.dispose();
+    super.dispose();
   }
 
   @override
@@ -391,6 +463,15 @@ class _LoginScreenState extends State<LoginScreen> {
                 decoration: const InputDecoration(
                   labelText: 'Full Name',
                   prefixIcon: Icon(Icons.person_outline),
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: phone,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Phone Number (optional)',
+                  prefixIcon: Icon(Icons.phone_outlined),
                 ),
               ),
               const SizedBox(height: 14),
@@ -450,18 +531,493 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
+class SetupPromptScreen extends StatelessWidget {
+  const SetupPromptScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final store = AppStoreScope.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Complete your profile')),
+      body: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.description_rounded, size: 52, color: primary),
+            const SizedBox(height: 16),
+            const Text(
+              'A stronger start',
+              style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Add your resume and preferred location now to apply for nearby jobs. You can also do this later from your profile.',
+              style: TextStyle(color: muted, height: 1.5),
+            ),
+            const SizedBox(height: 24),
+            _SetupStep(
+              number: '1',
+              title: 'Build your resume',
+              complete: store.hasResume,
+            ),
+            const SizedBox(height: 12),
+            _SetupStep(
+              number: '2',
+              title: 'Choose your location',
+              complete: store.hasLocation,
+            ),
+            const Spacer(),
+            FilledButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const ResumeEditorScreen(continueSetup: true),
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(54),
+              ),
+              child: const Text('Complete setup now'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton(
+              onPressed: () => Navigator.pushAndRemoveUntil(
+                context,
+                MaterialPageRoute(builder: (_) => const MainShell()),
+                (_) => false,
+              ),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(54),
+              ),
+              child: const Text("I'll do this later"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SetupStep extends StatelessWidget {
+  const _SetupStep({
+    required this.number,
+    required this.title,
+    required this.complete,
+  });
+
+  final String number;
+  final String title;
+  final bool complete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          CircleAvatar(
+            backgroundColor: complete ? const Color(0xFFE5F6ED) : canvas,
+            child: complete
+                ? const Icon(Icons.check, color: Color(0xFF16834A))
+                : Text(number, style: const TextStyle(color: primary)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+          Text(
+            complete ? 'Complete' : 'To do',
+            style: TextStyle(color: complete ? const Color(0xFF16834A) : muted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ResumeEditorScreen extends StatefulWidget {
+  const ResumeEditorScreen({super.key, this.continueSetup = false});
+
+  final bool continueSetup;
+
+  @override
+  State<ResumeEditorScreen> createState() => _ResumeEditorScreenState();
+}
+
+class _ResumeEditorScreenState extends State<ResumeEditorScreen> {
+  final formKey = GlobalKey<FormState>();
+  final name = TextEditingController();
+  final email = TextEditingController();
+  final phone = TextEditingController();
+  final objective = TextEditingController();
+  final education = TextEditingController();
+  final experience = TextEditingController();
+  final skills = TextEditingController();
+  final training = TextEditingController();
+  final references = TextEditingController();
+  bool noExperience = false;
+  bool initialized = false;
+  bool saving = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (initialized) return;
+    final store = AppStoreScope.of(context);
+    name.text = store.fullName;
+    email.text = store.email;
+    phone.text = store.phone;
+    objective.text = store.careerObjective;
+    education.text = store.education;
+    experience.text = store.workExperience;
+    skills.text = store.skills;
+    training.text = store.training;
+    references.text = store.references;
+    noExperience = store.noWorkExperience;
+    initialized = true;
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    email.dispose();
+    phone.dispose();
+    objective.dispose();
+    education.dispose();
+    experience.dispose();
+    skills.dispose();
+    training.dispose();
+    references.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    if (!formKey.currentState!.validate()) return;
+    setState(() => saving = true);
+    try {
+      final store = AppStoreScope.of(context);
+      await store.updateAccount(
+        name: name.text,
+        emailAddress: email.text,
+        phoneNumber: phone.text,
+      );
+      await store.updateResume(
+        objective: objective.text,
+        educationDetails: education.text,
+        experience: experience.text,
+        skillsList: skills.text,
+        hasNoWorkExperience: noExperience,
+        trainingDetails: training.text,
+        referencesDetails: references.text,
+      );
+      if (!mounted) return;
+      if (widget.continueSetup) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const LocationEditorScreen(continueSetup: true),
+          ),
+        );
+      } else {
+        Navigator.pop(context);
+      }
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save your resume: $exception')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Resume')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            const Text(
+              'Your information',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 12),
+            _editorField(name, 'Full name', required: true),
+            _editorField(
+              email,
+              'Email',
+              required: true,
+              keyboardType: TextInputType.emailAddress,
+              validator: (value) =>
+                  value != null &&
+                      RegExp(r'^[^@]+@[^@]+\.[^@]+$').hasMatch(value.trim())
+                  ? null
+                  : 'Enter a valid email address',
+            ),
+            _editorField(
+              phone,
+              'Phone number',
+              required: true,
+              keyboardType: TextInputType.phone,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Resume',
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 12),
+            _editorField(
+              objective,
+              'Career objective or summary',
+              required: true,
+              maxLines: 3,
+            ),
+            _editorField(
+              education,
+              'Education: school, qualification, and dates',
+              required: true,
+              maxLines: 3,
+            ),
+            _editorField(
+              experience,
+              'Work experience: company, role, and dates',
+              required: !noExperience,
+              maxLines: 3,
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: noExperience,
+              onChanged: (value) => setState(() {
+                noExperience = value ?? false;
+                if (noExperience) experience.clear();
+              }),
+              title: const Text('I have no work experience yet'),
+              controlAffinity: ListTileControlAffinity.leading,
+            ),
+            _editorField(
+              skills,
+              'Skills (separate with commas)',
+              required: true,
+              maxLines: 2,
+            ),
+            _editorField(
+              training,
+              'Training, certificates, or licenses (optional)',
+              maxLines: 2,
+            ),
+            _editorField(references, 'References (optional)', maxLines: 2),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: saving ? null : save,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(54),
+              ),
+              child: Text(
+                saving
+                    ? 'Saving...'
+                    : widget.continueSetup
+                    ? 'Save and continue to location'
+                    : 'Save resume',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class LocationEditorScreen extends StatefulWidget {
+  const LocationEditorScreen({super.key, this.continueSetup = false});
+
+  final bool continueSetup;
+
+  @override
+  State<LocationEditorScreen> createState() => _LocationEditorScreenState();
+}
+
+class _LocationEditorScreenState extends State<LocationEditorScreen> {
+  final formKey = GlobalKey<FormState>();
+  final region = TextEditingController();
+  final province = TextEditingController();
+  final city = TextEditingController();
+  final barangay = TextEditingController();
+  final street = TextEditingController();
+  bool initialized = false;
+  bool saving = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (initialized) return;
+    final store = AppStoreScope.of(context);
+    region.text = store.region;
+    province.text = store.province;
+    city.text = store.city;
+    barangay.text = store.barangay;
+    street.text = store.streetAddress;
+    initialized = true;
+  }
+
+  @override
+  void dispose() {
+    region.dispose();
+    province.dispose();
+    city.dispose();
+    barangay.dispose();
+    street.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    if (!formKey.currentState!.validate()) return;
+    setState(() => saving = true);
+    try {
+      await AppStoreScope.of(context).updateLocation(
+        regionName: region.text,
+        provinceName: province.text,
+        cityName: city.text,
+        barangayName: barangay.text,
+        street: street.text,
+      );
+      if (!mounted) return;
+      if (widget.continueSetup) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const MainShell()),
+          (_) => false,
+        );
+      } else {
+        Navigator.pop(context);
+      }
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save your location: $exception')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Preferred location')),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            const Text(
+              'Where are you looking?',
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Enter your home location to find nearby jobs. You can change it at any time.',
+              style: TextStyle(color: muted, height: 1.5),
+            ),
+            const SizedBox(height: 18),
+            _editorField(region, 'Region', required: true),
+            _editorField(province, 'Province', required: true),
+            _editorField(city, 'City / Municipality', required: true),
+            _editorField(barangay, 'Barangay', required: true),
+            _editorField(street, 'Street / Address (optional)'),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: saving ? null : save,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(54),
+              ),
+              child: Text(
+                saving
+                    ? 'Saving...'
+                    : widget.continueSetup
+                    ? 'Save location and finish'
+                    : 'Save location',
+              ),
+            ),
+            if (widget.continueSetup) ...[
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => Navigator.pushAndRemoveUntil(
+                  context,
+                  MaterialPageRoute(builder: (_) => const MainShell()),
+                  (_) => false,
+                ),
+                child: const Text('Choose my location later'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Widget _editorField(
+  TextEditingController controller,
+  String label, {
+  bool required = false,
+  int maxLines = 1,
+  TextInputType? keyboardType,
+  String? Function(String?)? validator,
+}) {
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: TextFormField(
+      controller: controller,
+      keyboardType: keyboardType,
+      minLines: maxLines == 1 ? 1 : maxLines,
+      maxLines: maxLines,
+      decoration: InputDecoration(
+        labelText: label,
+        alignLabelWithHint: maxLines > 1,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+        filled: true,
+        fillColor: Colors.white,
+      ),
+      validator:
+          validator ??
+          (required
+              ? (value) => value == null || value.trim().isEmpty
+                    ? 'This field is required'
+                    : null
+              : null),
+    ),
+  );
+}
+
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  const MainShell({super.key, this.initialIndex = 0});
+
+  final int initialIndex;
+
   @override
   State<MainShell> createState() => _MainShellState();
 }
 
 class _MainShellState extends State<MainShell> {
-  int index = 0;
-  final saved = <Job>{jobs[0]};
+  late int index = widget.initialIndex;
 
   @override
   Widget build(BuildContext context) {
+    final store = AppStoreScope.of(context);
+    final saved = jobs.where((job) => store.isSaved(job.id)).toSet();
     final pages = [
       HomeScreen(saved: saved, onSavedChanged: toggleSaved),
       JobsScreen(saved: saved, onSavedChanged: toggleSaved),
@@ -499,14 +1055,16 @@ class _MainShellState extends State<MainShell> {
     );
   }
 
-  void toggleSaved(Job job) {
-    setState(() {
-      if (saved.contains(job)) {
-        saved.remove(job);
-      } else {
-        saved.add(job);
+  Future<void> toggleSaved(Job job) async {
+    try {
+      await AppStoreScope.of(context).toggleSaved(job.id);
+    } catch (exception) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update saved jobs: $exception')),
+        );
       }
-    });
+    }
   }
 }
 
@@ -517,10 +1075,11 @@ class HomeScreen extends StatelessWidget {
     required this.onSavedChanged,
   });
   final Set<Job> saved;
-  final void Function(Job) onSavedChanged;
+  final Future<void> Function(Job) onSavedChanged;
 
   @override
   Widget build(BuildContext context) {
+    final location = AppStoreScope.of(context).city;
     return SafeArea(
       child: CustomScrollView(
         slivers: [
@@ -601,20 +1160,20 @@ class HomeScreen extends StatelessWidget {
                   _mapPin(context, 55, 65, jobs[0], primary),
                   _mapPin(context, 210, 110, jobs[1], accent),
                   _mapPin(context, 145, 205, jobs[2], primary),
-                  const Positioned(
+                  Positioned(
                     left: 18,
                     bottom: 18,
-                    child: _HiringBanner(),
+                    child: _HiringBanner(location: location),
                   ),
                 ],
               ),
             ),
           ),
-          const SliverToBoxAdapter(
+          SliverToBoxAdapter(
             child: Padding(
               padding: EdgeInsets.fromLTRB(20, 4, 20, 10),
               child: Text(
-                'Jobs near you',
+                location.isEmpty ? 'Jobs near you' : 'Jobs near $location',
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
               ),
             ),
@@ -675,7 +1234,10 @@ class HomeScreen extends StatelessWidget {
 }
 
 class _HiringBanner extends StatelessWidget {
-  const _HiringBanner();
+  const _HiringBanner({required this.location});
+
+  final String location;
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -684,14 +1246,16 @@ class _HiringBanner extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.circular(12),
       ),
-      child: const Row(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.bolt_rounded, color: accent),
-          SizedBox(width: 6),
+          const Icon(Icons.bolt_rounded, color: accent),
+          const SizedBox(width: 6),
           Text(
-            '12 companies are hiring near you',
-            style: TextStyle(fontWeight: FontWeight.w700),
+            location.isEmpty
+                ? 'Add your location in Profile'
+                : 'Hiring near $location',
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ],
       ),
@@ -732,7 +1296,7 @@ class JobsScreen extends StatefulWidget {
     required this.onSavedChanged,
   });
   final Set<Job> saved;
-  final void Function(Job) onSavedChanged;
+  final Future<void> Function(Job) onSavedChanged;
   @override
   State<JobsScreen> createState() => _JobsScreenState();
 }
@@ -744,9 +1308,9 @@ class _JobsScreenState extends State<JobsScreen> {
   @override
   Widget build(BuildContext context) {
     var results = jobs.where((job) {
-      final matchesText = '${job.title} ${job.company}'.toLowerCase().contains(
-        query.toLowerCase(),
-      );
+      final matchesText = '${job.title} ${job.company} ${job.location}'
+          .toLowerCase()
+          .contains(query.toLowerCase());
       final matchesFilter = filter == 'All' || job.type == filter;
       return matchesText && matchesFilter;
     }).toList();
@@ -815,7 +1379,7 @@ class JobCard extends StatelessWidget {
   });
   final Job job;
   final bool saved;
-  final VoidCallback onSaved;
+  final Future<void> Function() onSaved;
 
   @override
   Widget build(BuildContext context) {
@@ -920,7 +1484,7 @@ class SavedScreen extends StatelessWidget {
     required this.onSavedChanged,
   });
   final Set<Job> saved;
-  final void Function(Job) onSavedChanged;
+  final Future<void> Function(Job) onSavedChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -978,17 +1542,20 @@ class JobDetailsScreen extends StatelessWidget {
   });
   final Job job;
   final bool saved;
-  final VoidCallback onSaved;
+  final Future<void> Function() onSaved;
 
   @override
   Widget build(BuildContext context) {
+    final store = AppStoreScope.of(context);
+    final isSaved = store.isSaved(job.id);
+    final alreadyApplied = store.hasApplied(job.id);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Job Details'),
         actions: [
           IconButton(
             onPressed: onSaved,
-            icon: Icon(saved ? Icons.bookmark : Icons.bookmark_border),
+            icon: Icon(isSaved ? Icons.bookmark : Icons.bookmark_border),
           ),
         ],
       ),
@@ -1079,22 +1646,71 @@ class JobDetailsScreen extends StatelessWidget {
           const _Bullet('Available for in-person work'),
           const SizedBox(height: 24),
           FilledButton(
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Application submitted successfully'),
-                ),
-              );
-              Navigator.pop(context);
-            },
+            onPressed: alreadyApplied ? null : () => _apply(context, store),
             style: FilledButton.styleFrom(
               minimumSize: const Size.fromHeight(54),
             ),
-            child: const Text('Apply Now'),
+            child: Text(alreadyApplied ? 'Application submitted' : 'Apply Now'),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _apply(BuildContext context, JobFinderStore store) async {
+    if (!store.readyToApply) {
+      final shouldSetUp = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Finish your profile first'),
+          content: const Text(
+            'Add your resume and preferred location before applying. You can complete both now or come back to this job later.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Set up profile'),
+            ),
+          ],
+        ),
+      );
+      if (shouldSetUp == true && context.mounted) {
+        await Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const SetupPromptScreen()),
+        );
+      }
+      return;
+    }
+
+    try {
+      final created = await store.apply(
+        jobId: job.id,
+        jobTitle: job.title,
+        company: job.company,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              created
+                  ? 'Application submitted successfully'
+                  : 'You already applied for this job',
+            ),
+          ),
+        );
+      }
+    } catch (exception) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not submit application: $exception')),
+        );
+      }
+    }
   }
 
   Widget _chip(IconData icon, String text) {
@@ -1140,6 +1756,16 @@ class ProfileScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final store = AppStoreScope.of(context);
+    final initials = store.fullName
+        .split(RegExp(r'\s+'))
+        .where((part) => part.isNotEmpty)
+        .take(2)
+        .map((part) => part[0].toUpperCase())
+        .join();
+    final location = store.city.isEmpty
+        ? 'Add your preferred location'
+        : '${store.city}, ${store.province}';
     return SafeArea(
       child: ListView(
         padding: const EdgeInsets.all(20),
@@ -1155,35 +1781,50 @@ class ProfileScreen extends StatelessWidget {
               color: Colors.white,
               borderRadius: BorderRadius.circular(18),
             ),
-            child: const Row(
+            child: Row(
               children: [
                 CircleAvatar(
                   radius: 34,
-                  backgroundColor: Color(0xFFEAF1FF),
+                  backgroundColor: const Color(0xFFEAF1FF),
                   child: Text(
-                    'MS',
-                    style: TextStyle(
+                    initials.isEmpty ? '?' : initials,
+                    style: const TextStyle(
                       color: primary,
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
                 ),
-                SizedBox(width: 14),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Maria Santos',
-                        style: TextStyle(
+                        store.fullName.isEmpty
+                            ? 'Your profile'
+                            : store.fullName,
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w800,
                         ),
                       ),
-                      Text('maria@email.com', style: TextStyle(color: muted)),
+                      Text(
+                        store.email.isEmpty ? 'Add your email' : store.email,
+                        style: const TextStyle(color: muted),
+                      ),
                     ],
                   ),
+                ),
+                IconButton(
+                  tooltip: 'Edit resume and contact details',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const ResumeEditorScreen(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.edit_outlined, color: primary),
                 ),
               ],
             ),
@@ -1193,21 +1834,30 @@ class ProfileScreen extends StatelessWidget {
             context,
             Icons.description_outlined,
             'Resume',
-            'Complete',
+            store.hasResume ? 'Complete' : 'Add details',
+            const ResumeEditorScreen(),
           ),
           _profileTile(
             context,
             Icons.location_on_outlined,
             'Location',
-            'Sagay City',
+            location,
+            const LocationEditorScreen(),
           ),
           _profileTile(
             context,
             Icons.assignment_outlined,
             'Applications',
-            '3 active',
+            '${store.applications.length}',
+            const ApplicationsScreen(),
           ),
-          _profileTile(context, Icons.settings_outlined, 'Settings', ''),
+          _profileTile(
+            context,
+            Icons.settings_outlined,
+            'Settings',
+            '',
+            const SettingsScreen(),
+          ),
           const SizedBox(height: 18),
           OutlinedButton(
             onPressed: () => Navigator.pushAndRemoveUntil(
@@ -1231,6 +1881,7 @@ class ProfileScreen extends StatelessWidget {
     IconData icon,
     String title,
     String value,
+    Widget screen,
   ) {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1239,17 +1890,318 @@ class ProfileScreen extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
       ),
       child: ListTile(
+        onTap: () =>
+            Navigator.push(context, MaterialPageRoute(builder: (_) => screen)),
         leading: Icon(icon, color: primary),
         title: Text(title),
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(value, style: const TextStyle(color: muted)),
+            if (value.isNotEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: muted),
+                ),
+              ),
             const Icon(Icons.chevron_right_rounded),
           ],
         ),
       ),
     );
+  }
+}
+
+class ApplicationsScreen extends StatelessWidget {
+  const ApplicationsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final store = AppStoreScope.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('My applications')),
+      body: store.applications.isEmpty
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.assignment_outlined,
+                      size: 56,
+                      color: muted,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'No applications yet',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Jobs you apply for will appear here.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: muted),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () => Navigator.pushAndRemoveUntil(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const MainShell(initialIndex: 1),
+                        ),
+                        (_) => false,
+                      ),
+                      child: const Text('Browse jobs'),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.all(20),
+              itemCount: store.applications.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                final application = store.applications[index];
+                return Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const CircleAvatar(
+                            backgroundColor: Color(0xFFEAF1FF),
+                            child: Icon(Icons.work_outline, color: primary),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  application.jobTitle,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                Text(
+                                  application.company,
+                                  style: const TextStyle(color: muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          _statusPill(application.status),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Applied ${application.appliedOn.toLocal().toString().split(' ').first}',
+                        style: const TextStyle(color: muted, fontSize: 12),
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: () => _confirmWithdraw(
+                            context,
+                            store,
+                            application.jobId,
+                          ),
+                          child: const Text('Withdraw application'),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+    );
+  }
+
+  Widget _statusPill(String status) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    decoration: BoxDecoration(
+      color: const Color(0xFFEAF1FF),
+      borderRadius: BorderRadius.circular(20),
+    ),
+    child: Text(
+      status,
+      style: const TextStyle(
+        color: primary,
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+
+  Future<void> _confirmWithdraw(
+    BuildContext context,
+    JobFinderStore store,
+    String jobId,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Withdraw application?'),
+        content: const Text(
+          'This removes the application from your tracking list.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep it'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Withdraw'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await store.withdraw(jobId);
+    } catch (exception) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not withdraw application: $exception')),
+        );
+      }
+    }
+  }
+}
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final store = AppStoreScope.of(context);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text(
+            'Notifications',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Choose which updates JobFinder should show you.',
+            style: TextStyle(color: muted),
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            value: store.jobAlerts,
+            onChanged: (value) => _update(context, store, jobAlerts: value),
+            title: const Text('Job alerts'),
+            subtitle: const Text('New jobs that match your interests'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            tileColor: Colors.white,
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            value: store.applicationUpdates,
+            onChanged: (value) =>
+                _update(context, store, applicationUpdates: value),
+            title: const Text('Application updates'),
+            subtitle: const Text('Status changes and interview reminders'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            tileColor: Colors.white,
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            value: store.savedJobAlerts,
+            onChanged: (value) =>
+                _update(context, store, savedJobAlerts: value),
+            title: const Text('Saved job reminders'),
+            subtitle: const Text('Updates about jobs you have saved'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            tileColor: Colors.white,
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            'Account',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          ListTile(
+            tileColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            leading: const Icon(Icons.person_outline, color: primary),
+            title: const Text('Edit resume and contact details'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ResumeEditorScreen()),
+            ),
+          ),
+          const SizedBox(height: 8),
+          ListTile(
+            tileColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            leading: const Icon(Icons.location_on_outlined, color: primary),
+            title: const Text('Edit preferred location'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const LocationEditorScreen()),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _update(
+    BuildContext context,
+    JobFinderStore store, {
+    bool? jobAlerts,
+    bool? applicationUpdates,
+    bool? savedJobAlerts,
+  }) async {
+    try {
+      await store.updateSettings(
+        enableJobAlerts: jobAlerts ?? store.jobAlerts,
+        enableApplicationUpdates:
+            applicationUpdates ?? store.applicationUpdates,
+        enableSavedJobAlerts: savedJobAlerts ?? store.savedJobAlerts,
+      );
+    } catch (exception) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save setting: $exception')),
+        );
+      }
+    }
   }
 }
 
